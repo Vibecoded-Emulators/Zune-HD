@@ -1,0 +1,35 @@
+On an ARM11 the instruction after a write to SCTLR has already been fetched
+under the old memory mapping.  Windows CE relies on it when it goes to sleep.
+
+diff --git a/target/arm/helper.c b/target/arm/helper.c
+index f413b15..0f20307 100644
+--- a/target/arm/helper.c
++++ b/target/arm/helper.c
+@@ -3499,6 +3499,11 @@ static void sctlr_write(CPUARMState *env, const ARMCPRegInfo *ri,
+ 
+     /* This may enable/disable the MMU, so do a TLB flush.  */
+     tlb_flush(CPU(cpu));
++
++    if (tcg_enabled() && (ri->type & ARM_CP_SUPPRESS_TB_END)) {
++        /* the translator does this only where it ends the TB */
++        arm_rebuild_hflags(env);
++    }
+ }
+ 
+ static void mdcr_el3_write(CPUARMState *env, const ARMCPRegInfo *ri,
+@@ -7728,6 +7733,15 @@ void register_cp_regs_for_features(ARMCPU *cpu)
+             .writefn = sctlr_write, .resetvalue = cpu->reset_sctlr,
+             .raw_writefn = raw_write,
+         };
++        if (arm_feature(env, ARM_FEATURE_V6) &&
++            !arm_feature(env, ARM_FEATURE_V7)) {
++            /*
++             * An ARM11 has already fetched the next instructions when this
++             * switches the MMU on or off.  Windows CE's code for sleep
++             * relies on it: the jump that follows is not mapped any more.
++             */
++            sctlr.type |= ARM_CP_SUPPRESS_TB_END;
++        }
+         define_one_arm_cp_reg(cpu, &sctlr);
+ 
+         if (arm_feature(env, ARM_FEATURE_PMSA) &&

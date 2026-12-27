@@ -1,0 +1,54 @@
+Lets an SDIO card, here the Wi-Fi chip, raise its interrupt.
+
+diff --git a/hw/sd/sdhci.c b/hw/sd/sdhci.c
+index f33e2ce..47761e2 100644
+--- a/hw/sd/sdhci.c
++++ b/hw/sd/sdhci.c
+@@ -220,6 +220,12 @@ static uint8_t sdhci_slotint(SDHCIState *s)
+ /* Return true if IRQ was pending and delivered */
+ static bool sdhci_update_irq(SDHCIState *s)
+ {
++    /* the card drives its interrupt as a level */
++    if (s->card_irq && (s->norintstsen & SDHC_NISEN_CARDINT)) {
++        s->norintsts |= SDHC_NIS_CARDINT;
++    } else {
++        s->norintsts &= ~SDHC_NIS_CARDINT;
++    }
+     bool pending = sdhci_slotint(s);
+ 
+     qemu_set_irq(s->irq, pending);
+@@ -227,6 +233,12 @@ static bool sdhci_update_irq(SDHCIState *s)
+     return pending;
+ }
+ 
++void sdhci_set_card_irq(SDHCIState *s, bool level)
++{
++    s->card_irq = level;
++    sdhci_update_irq(s);
++}
++
+ static uint8_t sdhci_get_dma_type(SDHCIState *s)
+ {
+     uint8_t type = SDHC_DMA_TYPE(s->hostctl1);
+diff --git a/include/hw/sd/sdhci.h b/include/hw/sd/sdhci.h
+index c485277..8050134 100644
+--- a/include/hw/sd/sdhci.h
++++ b/include/hw/sd/sdhci.h
+@@ -49,6 +49,7 @@ struct SDHCIState {
+     QEMUTimer *insert_timer;       /* timer for 'changing' sd card. */
+     QEMUTimer *transfer_timer;
+     qemu_irq irq;
++    bool card_irq;         /* level of an SDIO card's interrupt */
+ 
+     /* Registers cleared on reset */
+     uint32_t sdmasysad;    /* SDMA System Address register */
+@@ -125,6 +126,9 @@ DECLARE_INSTANCE_CHECKER(SDHCIState, PCI_SDHCI,
+ DECLARE_INSTANCE_CHECKER(SDHCIState, SYSBUS_SDHCI,
+                          TYPE_SYSBUS_SDHCI)
+ 
++/* Set the interrupt line (DAT1) of the SDIO card in the slot. */
++void sdhci_set_card_irq(SDHCIState *s, bool level);
++
+ #define TYPE_FSL_ESDHC_BE "fsl-esdhc-be"
+ #define TYPE_FSL_ESDHC_LE "fsl-esdhc-le"
+ 

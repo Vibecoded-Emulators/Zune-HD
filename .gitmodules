@@ -1,0 +1,5 @@
+[submodule "qemu/src"]
+	path = qemu/src
+	url = https://gitlab.com/qemu-project/qemu.git
+	shallow = true
+	ignore = dirty

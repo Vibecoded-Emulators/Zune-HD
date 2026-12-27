@@ -1,0 +1,18 @@
+# Microsoft's firmware, and the Zune's disk with your own media: never share
+/firmware/
+/disk/
+*.cab
+*.bin
+*.raw
+*.img
+
+# Built by app/build.sh and, when first used, tools/media/zunemedia.py
+/dist/
+/tools/media/mediahelper
+
+__pycache__/
+*.pyc
+.DS_Store
+.claude/
+*.log
+*.sock

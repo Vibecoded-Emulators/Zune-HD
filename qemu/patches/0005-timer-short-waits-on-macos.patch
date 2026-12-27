@@ -1,0 +1,85 @@
+macOS has no ppoll(), and rounding waits to whole milliseconds makes a guest
+with a 1 ms tick run unevenly.
+
+diff --git a/util/qemu-timer.c b/util/qemu-timer.c
+index d93a020..48c783d 100644
+--- a/util/qemu-timer.c
++++ b/util/qemu-timer.c
+@@ -321,6 +321,58 @@ int qemu_timeout_ns_to_ms(int64_t ns)
+ }
+ 
+ 
++#ifdef CONFIG_DARWIN
++/*
++ * macOS has no ppoll(), and whole milliseconds make short timers late: a
++ * guest with a 1 ms tick then runs unevenly.  Like g_poll(), but with
++ * pselect(), whose timeout is in nanoseconds.
++ */
++static int qemu_pselect_ns(GPollFD *fds, guint nfds, int64_t timeout)
++{
++    fd_set in, out, pri;
++    struct timespec ts = {
++        .tv_sec = timeout / NANOSECONDS_PER_SECOND,
++        .tv_nsec = timeout % NANOSECONDS_PER_SECOND,
++    };
++    int max = -1, ret;
++
++    FD_ZERO(&in);
++    FD_ZERO(&out);
++    FD_ZERO(&pri);
++    for (guint i = 0; i < nfds; i++) {
++        if (fds[i].fd < 0) {
++            continue;
++        }
++        if (fds[i].events & G_IO_IN) {
++            FD_SET(fds[i].fd, &in);
++        }
++        if (fds[i].events & G_IO_OUT) {
++            FD_SET(fds[i].fd, &out);
++        }
++        if (fds[i].events & G_IO_PRI) {
++            FD_SET(fds[i].fd, &pri);
++        }
++        max = MAX(max, fds[i].fd);
++    }
++    ret = pselect(max + 1, &in, &out, &pri, &ts, NULL);
++    if (ret < 0) {
++        return ret;
++    }
++    ret = 0;
++    for (guint i = 0; i < nfds; i++) {
++        fds[i].revents = 0;
++        if (fds[i].fd < 0) {
++            continue;
++        }
++        fds[i].revents = (FD_ISSET(fds[i].fd, &in) ? G_IO_IN : 0) |
++                         (FD_ISSET(fds[i].fd, &out) ? G_IO_OUT : 0) |
++                         (FD_ISSET(fds[i].fd, &pri) ? G_IO_PRI : 0);
++        ret += fds[i].revents != 0;
++    }
++    return ret;
++}
++#endif
++
+ /* qemu implementation of g_poll which uses a nanosecond timeout but is
+  * otherwise identical to g_poll
+  */
+@@ -343,6 +395,18 @@ int qemu_poll_ns(GPollFD *fds, guint nfds, int64_t timeout)
+         return ppoll((struct pollfd *)fds, nfds, &ts, NULL);
+     }
+ #else
++#ifdef CONFIG_DARWIN
++    /* a short wait that is not a whole number of milliseconds */
++    if (timeout > 0 && timeout < 100 * SCALE_MS && timeout % SCALE_MS) {
++        guint i;
++
++        for (i = 0; i < nfds && fds[i].fd < FD_SETSIZE; i++) {
++        }
++        if (i == nfds) {
++            return qemu_pselect_ns(fds, nfds, timeout);
++        }
++    }
++#endif
+     return g_poll(fds, nfds, qemu_timeout_ns_to_ms(timeout));
+ #endif
+ }

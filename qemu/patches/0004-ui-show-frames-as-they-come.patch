@@ -1,0 +1,80 @@
+Lets a display device show each finished frame at once, and adds a
+"refresh-interval" option to -vnc for a steady rate.
+
+diff --git a/include/ui/console.h b/include/ui/console.h
+index 3634956..434f04c 100644
+--- a/include/ui/console.h
++++ b/include/ui/console.h
+@@ -354,6 +354,7 @@ void qemu_graphic_console_close(QemuConsole *con);
+ 
+ void qemu_console_hw_update(QemuConsole *con);
+ void qemu_console_hw_update_done(QemuConsole *con);
++void qemu_console_refresh(QemuConsole *con);
+ void qemu_console_hw_invalidate(QemuConsole *con);
+ void qemu_console_hw_text_update(QemuConsole *con, uint32_t *chardata);
+ void qemu_console_hw_gl_block(QemuConsole *con, bool block);
+diff --git a/ui/console.c b/ui/console.c
+index c995abc..2cc35c3 100644
+--- a/ui/console.c
++++ b/ui/console.c
+@@ -123,6 +123,14 @@ static void gui_update(void *opaque)
+     timer_mod(ds->gui_timer, ds->last_update + interval);
+ }
+ 
++/* The device has a new frame: show it now, not when the timer next runs. */
++void qemu_console_refresh(QemuConsole *con)
++{
++    if (con->ds->gui_timer && !con->ds->refreshing) {
++        gui_update(con->ds);
++    }
++}
++
+ static void gui_setup_refresh(DisplayState *ds)
+ {
+     DisplayChangeListener *dcl;
+diff --git a/ui/vnc.c b/ui/vnc.c
+index 10acb3e..4857b53 100644
+--- a/ui/vnc.c
++++ b/ui/vnc.c
+@@ -3292,7 +3292,10 @@ static void vnc_refresh(DisplayChangeListener *dcl)
+         /* vs might be free()ed here */
+     }
+ 
+-    if (has_dirty && rects) {
++    if (vd->steady_interval) {
++        /* Slowing down when nothing changed would skip frames of a video. */
++        qemu_console_listener_set_refresh(&vd->dcl, vd->steady_interval);
++    } else if (has_dirty && rects) {
+         vd->dcl.update_interval /= 2;
+         if (vd->dcl.update_interval < VNC_REFRESH_INTERVAL_BASE) {
+             vd->dcl.update_interval = VNC_REFRESH_INTERVAL_BASE;
+@@ -3682,6 +3685,9 @@ static QemuOptsList qemu_vnc_opts = {
+         },{
+             .name = "lossy",
+             .type = QEMU_OPT_BOOL,
++        },{
++            .name = "refresh-interval",
++            .type = QEMU_OPT_NUMBER,
+         },{
+             .name = "non-adaptive",
+             .type = QEMU_OPT_BOOL,
+@@ -4214,6 +4220,7 @@ static bool vnc_display_open(VncDisplay *vd, Error **errp)
+     vd->lossy = qemu_opt_get_bool(opts, "lossy", false);
+ #endif
+     vd->non_adaptive = qemu_opt_get_bool(opts, "non-adaptive", false);
++    vd->steady_interval = qemu_opt_get_number(opts, "refresh-interval", 0);
+     /* adaptive updates are only used with tight encoding and
+      * if lossy updates are enabled so we can disable all the
+      * calculations otherwise */
+diff --git a/ui/vnc.h b/ui/vnc.h
+index 8eae550..7154ba7 100644
+--- a/ui/vnc.h
++++ b/ui/vnc.h
+@@ -170,6 +170,7 @@ struct VncDisplay
+     int ws_subauth; /* Used by websockets */
+     bool lossy;
+     bool non_adaptive;
++    unsigned int steady_interval; /* ms between refreshes; 0: varies */
+     bool power_control;
+     bool clipboard_availability;
+     QCryptoTLSCreds *tlscreds;

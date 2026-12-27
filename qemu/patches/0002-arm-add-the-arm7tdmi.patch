@@ -1,0 +1,99 @@
+The Zune HD's audio and video processor.  It samples its interrupt lines early
+enough that the instruction after one that unmasks interrupts still completes.
+
+diff --git a/target/arm/tcg/cpu32.c b/target/arm/tcg/cpu32.c
+index faeeeff..4019b17 100644
+--- a/target/arm/tcg/cpu32.c
++++ b/target/arm/tcg/cpu32.c
+@@ -690,6 +690,15 @@ static void cortex_r5f_initfn(Object *obj)
+     cpu->isar.mvfr1 = 0x00000011;
+ }
+ 
++static void arm7tdmi_initfn(Object *obj)
++{
++    ARMCPU *cpu = ARM_CPU(obj);
++    set_feature(&cpu->env, ARM_FEATURE_V4T);
++    /* no CP15, so nothing the guest can read; this is the usual ID */
++    SET_IDREG(&cpu->isar, MIDR, 0x41007700);
++    cpu->reset_sctlr = 0x00000070;
++}
++
+ static void ti925t_initfn(Object *obj)
+ {
+     ARMCPU *cpu = ARM_CPU(obj);
+@@ -740,6 +749,7 @@ static const ARMCPUInfo arm_tcg_cpus[] = {
+     { .name = "cortex-r5",   .initfn = cortex_r5_initfn },
+     { .name = "cortex-r5f",  .initfn = cortex_r5f_initfn },
+     { .name = "cortex-r52",  .initfn = cortex_r52_initfn },
++    { .name = "arm7tdmi",    .initfn = arm7tdmi_initfn },
+     { .name = "ti925t",      .initfn = ti925t_initfn },
+     { .name = "sa1100",      .initfn = sa1100_initfn },
+     { .name = "sa1110",      .initfn = sa1110_initfn },
+diff --git a/target/arm/tcg/translate.c b/target/arm/tcg/translate.c
+index 62746a6..e0b44af 100644
+--- a/target/arm/tcg/translate.c
++++ b/target/arm/tcg/translate.c
+@@ -1455,6 +1455,18 @@ static uint32_t msr_mask(DisasContext *s, int flags, int spsr)
+     return mask;
+ }
+ 
++/*
++ * The ARM7TDMI samples its interrupt lines before the end of the previous
++ * instruction, so "MSR CPSR_c; LDM {..., pc}" returns from a handler without
++ * being interrupted in between.  It is the only v4T core here without CP15.
++ */
++static bool arm_irq_latched(DisasContext *s)
++{
++    return arm_dc_feature(s, ARM_FEATURE_V4T) &&
++           !arm_dc_feature(s, ARM_FEATURE_V5) &&
++           !arm_dc_feature(s, ARM_FEATURE_OMAPCP);
++}
++
+ /* Returns nonzero if access to the PSR is not permitted. Marks t0 as dead. */
+ static int gen_set_psr(DisasContext *s, uint32_t mask, int spsr, TCGv_i32 t0)
+ {
+@@ -1471,6 +1483,19 @@ static int gen_set_psr(DisasContext *s, uint32_t mask, int spsr, TCGv_i32 t0)
+         store_cpu_field(tmp, spsr);
+     } else {
+         gen_set_cpsr(t0, mask);
++        if ((mask & (CPSR_I | CPSR_F)) && arm_irq_latched(s)) {
++            /*
++             * The next instruction completes before an interrupt that this
++             * one unmasks: keep it in this TB, and have whatever TB comes
++             * after it return to the main loop.
++             */
++            tcg_gen_st16_i32(tcg_constant_i32(-1), tcg_env,
++                             offsetof(ArchCPU,
++                                      parent_obj.neg.icount_decr.u16.high) -
++                             offsetof(ArchCPU, env));
++            s->irq_latch = 2;
++            return 0;
++        }
+     }
+     gen_lookup_tb(s);
+     return 0;
+@@ -6675,6 +6700,11 @@ static void arm_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu)
+ 
+     arm_post_translate_insn(dc);
+ 
++    if (dc->irq_latch && dc->base.is_jmp == DISAS_NEXT &&
++        (--dc->irq_latch == 0 || dc->base.num_insns >= dc->base.max_insns)) {
++        gen_lookup_tb(dc);
++    }
++
+     /* ARM is a fixed-length ISA.  We performed the cross-page check
+        in init_disas_context by adjusting max_insns.  */
+ }
+diff --git a/target/arm/tcg/translate.h b/target/arm/tcg/translate.h
+index 57e45ea..8abde6c 100644
+--- a/target/arm/tcg/translate.h
++++ b/target/arm/tcg/translate.h
+@@ -61,6 +61,8 @@ typedef struct DisasContext {
+     uint32_t insn;
+     /* Nonzero if this instruction has been conditionally skipped.  */
+     int condjmp;
++    /* ARM7TDMI: instructions left before a waiting interrupt can be taken */
++    int irq_latch;
+     /* The label that will be jumped to when the instruction is skipped.  */
+     DisasLabel condlabel;
+     /* Thumb-2 conditional execution bits.  */
